@@ -5,7 +5,7 @@ namespace MoonlightAI.Core.Data.Models;
 /// </summary>
 public class WorkloadRunRecord
 {
-    public int Id { get; set; }
+    public Guid Id { get; set; }
 
     /// <summary>
     /// Unique identifier for this run.

@@ -5,12 +5,17 @@ namespace MoonlightAI.Core.Data.Models;
 /// </summary>
 public class FileResultRecord
 {
-    public int Id { get; set; }
+    public Guid Id { get; set; }
+
+    /// <summary>
+    /// Unique identifier for this file result.
+    /// </summary>
+    public Guid ResultId { get; set; }
 
     /// <summary>
     /// Foreign key to WorkloadRunRecord.
     /// </summary>
-    public int WorkloadRunId { get; set; }
+    public Guid WorkloadRunId { get; set; }
 
     /// <summary>
     /// Navigation property to parent run.

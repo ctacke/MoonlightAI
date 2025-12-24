@@ -12,6 +12,8 @@ public class MoonlightDbContext : DbContext
     public DbSet<FileResultRecord> FileResults { get; set; } = null!;
     public DbSet<BuildAttemptRecord> BuildAttempts { get; set; } = null!;
     public DbSet<AIInteractionRecord> AIInteractions { get; set; } = null!;
+    public DbSet<AgentMessageRecord> AgentMessages { get; set; } = null!;
+    public DbSet<AgentResultRecord> AgentResults { get; set; } = null!;
 
     public MoonlightDbContext(DbContextOptions<MoonlightDbContext> options)
         : base(options)
@@ -70,6 +72,33 @@ public class MoonlightDbContext : DbContext
             entity.HasKey(e => e.Id);
             entity.HasIndex(e => e.FileResultId);
             entity.HasIndex(e => e.InteractionType);
+        });
+
+        // AgentMessageRecord configuration
+        modelBuilder.Entity<AgentMessageRecord>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.HasIndex(e => e.MessageId).IsUnique();
+            entity.HasIndex(e => e.WorkloadRunId);
+            entity.HasIndex(e => e.Timestamp);
+
+            entity.HasOne(e => e.WorkloadRun)
+                .WithMany()
+                .HasForeignKey(e => e.WorkloadRunId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        // AgentResultRecord configuration
+        modelBuilder.Entity<AgentResultRecord>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.HasIndex(e => e.FileResultId);
+            entity.HasIndex(e => e.WasSelected);
+
+            entity.HasOne(e => e.FileResult)
+                .WithMany()
+                .HasForeignKey(e => e.FileResultId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
     }
 }

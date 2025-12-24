@@ -58,6 +58,41 @@
       }
     }
   },
+  "Agentic": {
+    "EnableAgenticMode": false,
+    "ParallelExecution": true,
+    "EvaluationStrategy": "Sanitization",
+    "SeniorEngineer": {
+      "Name": "Senior Architect",
+      "ModelName": "codellama:13b-instruct"
+    },
+    "JuniorEngineers": [
+      {
+        "Name": "CodeLlama Junior",
+        "AIServer": {
+          "ServerUrl": "http://localhost:11434",
+          "ModelName": "codellama:13b-instruct",
+          "TimeoutSeconds": 300
+        }
+      },
+      {
+        "Name": "DeepSeek Junior",
+        "AIServer": {
+          "ServerUrl": "http://localhost:11434",
+          "ModelName": "deepseek-coder:6.7b",
+          "TimeoutSeconds": 300
+        }
+      },
+      {
+        "Name": "Llama3 Junior",
+        "AIServer": {
+          "ServerUrl": "http://localhost:11434",
+          "ModelName": "llama3:8b-instruct",
+          "TimeoutSeconds": 300
+        }
+      }
+    ]
+  },
   "Database": {
     "DatabasePath": "F:\\repos\\ctacke\\MoonlightAI\\moonlight.db",
     "EnableDetailedLogging": false

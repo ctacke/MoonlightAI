@@ -272,8 +272,23 @@ public class DockerContainerManager : IContainerManager
                 $"exec {_config.ContainerName} ollama pull {modelName}",
                 cancellationToken);
 
-            _logger.LogInformation("Model '{ModelName}' download completed. Output: {Output}", modelName, pullResult);
-            return true;
+            _logger.LogInformation("Model '{ModelName}' download attempt completed. Output: {Output}", modelName, pullResult);
+
+            // Verify the model is now available by checking the list again
+            var verifyResult = await ExecuteDockerCommandAsync(
+                $"exec {_config.ContainerName} ollama list",
+                cancellationToken);
+
+            if (verifyResult.Contains(modelName, StringComparison.OrdinalIgnoreCase))
+            {
+                _logger.LogInformation("Model '{ModelName}' successfully downloaded and verified", modelName);
+                return true;
+            }
+            else
+            {
+                _logger.LogError("Model '{ModelName}' pull appeared to complete but model is not available in list", modelName);
+                return false;
+            }
         }
         catch (Exception ex)
         {

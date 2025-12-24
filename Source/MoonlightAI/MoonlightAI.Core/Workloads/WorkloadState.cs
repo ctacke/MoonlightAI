@@ -33,5 +33,12 @@ public enum WorkloadState
     /// <summary>
     /// Workload timed out.
     /// </summary>
-    TimedOut
+    TimedOut,
+
+    /// <summary>
+    /// Represents a state or condition where no work is being performed.
+    /// </summary>
+    /// <remarks>This member can be used to indicate an idle or inactive state in a workflow or
+    /// process.</remarks>
+    NoWork
 }

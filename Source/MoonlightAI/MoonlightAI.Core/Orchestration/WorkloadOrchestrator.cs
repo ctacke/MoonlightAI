@@ -1105,17 +1105,6 @@ public class WorkloadOrchestrator
     }
 
     /// <summary>
-    /// Result of a batch workload execution.
-    /// </summary>
-    public class BatchWorkloadResult
-    {
-        public bool Success { get; set; }
-        public string Summary { get; set; } = string.Empty;
-        public string? PullRequestUrl { get; set; }
-        public List<WorkloadResult> WorkloadResults { get; set; } = new();
-    }
-
-    /// <summary>
     /// Waits for the AI server to become healthy with retries.
     /// </summary>
     private async Task<bool> WaitForAIServerHealthAsync(CancellationToken cancellationToken, int maxAttempts = 10, int delaySeconds = 3)

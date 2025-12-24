@@ -118,19 +118,21 @@ public class CodeDocWorkloadRunner : IWorkloadRunner<CodeDocWorkload>
                 _logger.LogInformation("No modifications were needed for {FilePath}", workload.FilePath);
             }
 
-            workload.State = WorkloadState.Completed;
             workload.Statistics.CompletedAt = DateTime.UtcNow;
 
-            result.State = WorkloadState.Completed;
             result.Statistics = workload.Statistics;
 
             if (workload.Statistics.FilesProcessed > 0)
             {
+                workload.State = WorkloadState.Completed;
+                result.State = WorkloadState.Completed;
                 result.Summary = $"Documented {workload.Statistics.ItemsModified} items in {Path.GetFileName(workload.FilePath)}, " +
                                $"{workload.Statistics.ErrorCount} errors";
             }
             else
             {
+                workload.State = WorkloadState.NoWork;
+                result.State = WorkloadState.NoWork;
                 result.Summary = $"No documentation needed for {Path.GetFileName(workload.FilePath)}";
             }
 

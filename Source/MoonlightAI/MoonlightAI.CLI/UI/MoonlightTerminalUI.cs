@@ -1,3 +1,4 @@
+using MoonlightAI.Core.Communication;
 using MoonlightAI.Core.Configuration;
 using MoonlightAI.Core.Data;
 using MoonlightAI.Core.Models;
@@ -330,6 +331,41 @@ Database: {dbPath}";
     {
         _currentModelStats = stats;
         UpdateStatus();
+    }
+
+    /// <summary>
+    /// Subscribes to agent communication events for real-time display.
+    /// </summary>
+    /// <param name="comms">The inter-agent communication service.</param>
+    public void SubscribeToAgentMessages(IInterAgentCommsService comms)
+    {
+        if (comms == null)
+            return;
+
+        comms.MessageSent += (sender, args) =>
+        {
+            var msg = args.Message;
+            var timestamp = msg.Timestamp.ToString("HH:mm:ss.fff");
+
+            string displayMessage = msg.MessageType switch
+            {
+                AgentMessageType.TaskAssignment =>
+                    $"[{timestamp}] 🎯 {msg.FromAgentName} → {msg.ToAgentName}: Task assigned",
+                AgentMessageType.TaskStarted =>
+                    $"[{timestamp}] ▶️  {msg.FromAgentName}: Started work",
+                AgentMessageType.TaskCompleted =>
+                    $"[{timestamp}] ✅ {msg.FromAgentName}: Completed",
+                AgentMessageType.EvaluationStarted =>
+                    $"[{timestamp}] 🔍 {msg.FromAgentName}: Evaluating results...",
+                AgentMessageType.EvaluationComplete =>
+                    $"[{timestamp}] 🏆 {msg.FromAgentName}: Selected best result",
+                AgentMessageType.AllFailed =>
+                    $"[{timestamp}] ❌ {msg.FromAgentName}: All juniors failed",
+                _ => $"[{timestamp}] {msg.FromAgentName} → {msg.ToAgentName}: {msg.MessageType}"
+            };
+
+            AppendLog(displayMessage);
+        };
     }
 
     /// <summary>

@@ -68,6 +68,26 @@ public interface IDataService
     /// Gets statistics comparing different models.
     /// </summary>
     Task<Dictionary<string, ModelStatistics>> GetModelComparisonAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Adds an agent message to the database.
+    /// </summary>
+    Task AddAgentMessageAsync(AgentMessageRecord message, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Gets all agent messages for a specific workload run.
+    /// </summary>
+    Task<List<AgentMessageRecord>> GetAgentMessagesAsync(Guid workloadRunId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Adds an agent result to the database.
+    /// </summary>
+    Task AddAgentResultAsync(AgentResultRecord result, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Gets all agent results for a specific file result.
+    /// </summary>
+    Task<List<AgentResultRecord>> GetAgentResultsAsync(Guid fileResultId, CancellationToken cancellationToken = default);
 }
 
 /// <summary>

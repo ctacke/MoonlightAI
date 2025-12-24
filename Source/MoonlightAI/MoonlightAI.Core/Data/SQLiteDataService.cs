@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using MoonlightAI.Core.Data.Models;
+using System.Diagnostics;
 
 namespace MoonlightAI.Core.Data;
 
@@ -179,5 +180,87 @@ public class SQLiteDataService : IDataService
 
         _logger.LogInformation("Generated model comparison for {Count} models", statistics.Count);
         return statistics;
+    }
+
+    /// <inheritdoc/>
+    public async Task AddAgentMessageAsync(AgentMessageRecord message, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            _context.AgentMessages.Add(message);
+            await _context.SaveChangesAsync(cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to add agent message {MessageId} from {FromAgent} to {ToAgent}",
+                message.MessageId, message.FromAgentName, message.ToAgentName);
+            if (Debugger.IsAttached)
+            {
+                Debugger.Break();
+            }
+            throw;
+        }
+
+        _logger.LogDebug("Added agent message {MessageId} from {FromAgent} to {ToAgent}",
+            message.MessageId, message.FromAgentName, message.ToAgentName);
+    }
+
+    /// <inheritdoc/>
+    public async Task<List<AgentMessageRecord>> GetAgentMessagesAsync(Guid workloadRunId, CancellationToken cancellationToken = default)
+    {
+        // Find the WorkloadRunRecord by RunId to get the int primary key
+        var run = await _context.WorkloadRuns
+            .FirstOrDefaultAsync(r => r.RunId == workloadRunId, cancellationToken);
+
+        if (run == null)
+        {
+            _logger.LogWarning("No workload run found with RunId {WorkloadRunId}", workloadRunId);
+            return new List<AgentMessageRecord>();
+        }
+
+        var messages = await _context.AgentMessages
+            .Where(m => m.WorkloadRunId == run.Id)
+            .OrderBy(m => m.Timestamp)
+            .ToListAsync(cancellationToken);
+
+        _logger.LogDebug("Retrieved {Count} agent messages for workload run {WorkloadRunId}",
+            messages.Count, workloadRunId);
+
+        return messages;
+    }
+
+    /// <inheritdoc/>
+    public async Task AddAgentResultAsync(AgentResultRecord result, CancellationToken cancellationToken = default)
+    {
+        _context.AgentResults.Add(result);
+        await _context.SaveChangesAsync(cancellationToken);
+
+        _logger.LogDebug("Added agent result for {JuniorName} (selected: {WasSelected}) for file result {FileResultId}",
+            result.JuniorEngineerName, result.WasSelected, result.FileResultId);
+    }
+
+    /// <inheritdoc/>
+    public async Task<List<AgentResultRecord>> GetAgentResultsAsync(Guid fileResultId, CancellationToken cancellationToken = default)
+    {
+        // Find the FileResultRecord by ResultId to get the int primary key
+        var fileResult = await _context.FileResults
+            .FirstOrDefaultAsync(f => f.ResultId == fileResultId, cancellationToken);
+
+        if (fileResult == null)
+        {
+            _logger.LogWarning("No file result found with ResultId {FileResultId}", fileResultId);
+            return new List<AgentResultRecord>();
+        }
+
+        var results = await _context.AgentResults
+            .Where(r => r.FileResultId == fileResult.Id)
+            .OrderByDescending(r => r.WasSelected)
+            .ThenByDescending(r => r.EvaluationScore)
+            .ToListAsync(cancellationToken);
+
+        _logger.LogDebug("Retrieved {Count} agent results for file result {FileResultId}",
+            results.Count, fileResultId);
+
+        return results;
     }
 }

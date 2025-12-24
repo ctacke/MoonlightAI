@@ -4,11 +4,14 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using MoonlightAI.CLI.UI;
 using MoonlightAI.Core;
+using MoonlightAI.Core.Agents;
 using MoonlightAI.Core.Analysis;
 using MoonlightAI.Core.Build;
+using MoonlightAI.Core.Communication;
 using MoonlightAI.Core.Configuration;
 using MoonlightAI.Core.Containerization;
 using MoonlightAI.Core.Data;
+using MoonlightAI.Core.Evaluation;
 using MoonlightAI.Core.Git;
 using MoonlightAI.Core.Models;
 using MoonlightAI.Core.Orchestration;
@@ -49,6 +52,9 @@ configuration.GetSection(DatabaseConfiguration.SectionName).Bind(databaseConfig)
 var promptConfig = new PromptConfiguration();
 configuration.GetSection(PromptConfiguration.SectionName).Bind(promptConfig);
 
+var agenticConfig = new AgenticConfiguration();
+configuration.GetSection(AgenticConfiguration.SectionName).Bind(agenticConfig);
+
 // Create Terminal UI
 using var ui = new MoonlightTerminalUI(aiServerConfig, repoConfig, workloadConfig, containerConfig, databaseConfig);
 
@@ -73,9 +79,128 @@ services.AddSingleton(containerConfig);
 services.AddSingleton(workloadConfig);
 services.AddSingleton(databaseConfig);
 services.AddSingleton(promptConfig);
+services.AddSingleton(agenticConfig);
 
-// Register HttpClient and AI Server
-services.AddHttpClient<IAIServer, CodeLlamaServer>();
+// Register communication service
+services.AddSingleton<IInterAgentCommsService, InterAgentCommsService>();
+
+// Register AI Server Factory
+services.AddHttpClient(); // Register IHttpClientFactory
+services.AddSingleton<IAIServerFactory, AIServerFactory>();
+
+// Register result evaluator based on configuration
+switch (agenticConfig.EvaluationStrategy)
+{
+    case "Sanitization":
+        services.AddSingleton<IResultEvaluator, SanitizationBasedEvaluator>();
+        break;
+    default:
+        services.AddSingleton<IResultEvaluator, SanitizationBasedEvaluator>();
+        break;
+}
+
+// Register orchestrator and agents based on agentic mode
+if (agenticConfig.EnableAgenticMode && agenticConfig.JuniorEngineers.Any())
+{
+    ui.AppendLog($"Agentic mode ENABLED with {agenticConfig.JuniorEngineers.Count} junior engineers");
+
+    // Register CodeDoc agentic orchestrator
+    services.AddSingleton(sp =>
+    {
+        var factory = sp.GetRequiredService<IAIServerFactory>();
+        var comms = sp.GetRequiredService<IInterAgentCommsService>();
+        var codeAnalyzer = sp.GetRequiredService<ICodeAnalyzer>();
+        var buildValidator = sp.GetRequiredService<IBuildValidator>();
+        var gitManager = sp.GetRequiredService<IGitManager>();
+        var workloadConfig = sp.GetRequiredService<WorkloadConfiguration>();
+        var promptService = sp.GetRequiredService<PromptService>();
+        var sanitizer = sp.GetRequiredService<CodeDocSanitizer>();
+
+        // Create junior engineers for CodeDoc workloads
+        var juniorEngineers = agenticConfig.JuniorEngineers.Select(jeConfig =>
+        {
+            var aiServer = factory.CreateServer(jeConfig.AIServer);
+            var runner = new CodeDocWorkloadRunner(
+                sp.GetRequiredService<ILogger<CodeDocWorkloadRunner>>(),
+                aiServer,
+                codeAnalyzer,
+                buildValidator,
+                gitManager,
+                workloadConfig,
+                promptService,
+                jeConfig.AIServer,
+                sanitizer);
+
+            return new JuniorEngineerAgent<CodeDocWorkload>(
+                name: jeConfig.Name,
+                modelName: jeConfig.AIServer.ModelName,
+                runner: runner,
+                comms: comms,
+                logger: sp.GetRequiredService<ILogger<JuniorEngineerAgent<CodeDocWorkload>>>());
+        }).ToList();
+
+        // Create senior engineer
+        return new SeniorEngineerAgent<CodeDocWorkload>(
+            name: agenticConfig.SeniorEngineer.Name,
+            juniorEngineers: juniorEngineers,
+            comms: comms,
+            evaluator: sp.GetRequiredService<IResultEvaluator>(),
+            parallelExecution: agenticConfig.ParallelExecution,
+            logger: sp.GetRequiredService<ILogger<SeniorEngineerAgent<CodeDocWorkload>>>());
+    });
+
+    // Register CodeCleanup agentic orchestrator
+    services.AddSingleton(sp =>
+    {
+        var factory = sp.GetRequiredService<IAIServerFactory>();
+        var comms = sp.GetRequiredService<IInterAgentCommsService>();
+        var buildValidator = sp.GetRequiredService<IBuildValidator>();
+        var gitManager = sp.GetRequiredService<IGitManager>();
+        var workloadConfig = sp.GetRequiredService<WorkloadConfiguration>();
+        var promptService = sp.GetRequiredService<PromptService>();
+
+        // Create junior engineers for CodeCleanup workloads
+        var juniorEngineers = agenticConfig.JuniorEngineers.Select(jeConfig =>
+        {
+            var aiServer = factory.CreateServer(jeConfig.AIServer);
+            var runner = new CodeCleanupWorkloadRunner(
+                sp.GetRequiredService<ILogger<CodeCleanupWorkloadRunner>>(),
+                aiServer,
+                buildValidator,
+                gitManager,
+                workloadConfig,
+                promptService,
+                jeConfig.AIServer);
+
+            return new JuniorEngineerAgent<CodeCleanupWorkload>(
+                name: jeConfig.Name,
+                modelName: jeConfig.AIServer.ModelName,
+                runner: runner,
+                comms: comms,
+                logger: sp.GetRequiredService<ILogger<JuniorEngineerAgent<CodeCleanupWorkload>>>());
+        }).ToList();
+
+        // Create senior engineer
+        return new SeniorEngineerAgent<CodeCleanupWorkload>(
+            name: agenticConfig.SeniorEngineer.Name,
+            juniorEngineers: juniorEngineers,
+            comms: comms,
+            evaluator: sp.GetRequiredService<IResultEvaluator>(),
+            parallelExecution: agenticConfig.ParallelExecution,
+            logger: sp.GetRequiredService<ILogger<SeniorEngineerAgent<CodeCleanupWorkload>>>());
+    });
+
+    // Register agentic orchestrators
+    services.AddSingleton<AgenticWorkloadOrchestrator<CodeDocWorkload>>();
+    services.AddSingleton<AgenticWorkloadOrchestrator<CodeCleanupWorkload>>();
+}
+else
+{
+    // Traditional mode: Single AI server
+    ui.AppendLog("Traditional mode ENABLED (single AI server)");
+    services.AddHttpClient<IAIServer, CodeLlamaServer>();
+    services.AddSingleton<WorkloadOrchestrator>();
+}
 
 // Register Container Manager
 services.AddSingleton<IContainerManager, DockerContainerManager>();
@@ -150,6 +275,10 @@ catch (Exception ex)
     return 1;
 }
 
+// Subscribe to agent messages for real-time UI updates
+var commsService = serviceProvider.GetRequiredService<IInterAgentCommsService>();
+ui.SubscribeToAgentMessages(commsService);
+
 // Handle commands from UI
 ui.CommandEntered += async (sender, command) =>
 {
@@ -165,6 +294,7 @@ ui.AppendLog("Available Commands:");
 ui.AppendLog("  run doc      - Run code documentation workload");
 ui.AppendLog("  run cleanup  - Run code cleanup workload");
 ui.AppendLog("  stop         - Stop current workload (saves completed work)");
+ui.AppendLog("  model pull   - Start container and pull/verify AI model");
 ui.AppendLog("  report       - View model comparison report");
 ui.AppendLog("  stats        - Show current statistics");
 ui.AppendLog("  batch X      - Set batch size to X files");
@@ -251,6 +381,11 @@ static async Task HandleCommandAsync(string command, MoonlightTerminalUI ui, Ser
                 await DisplayStatisticsAsync(ui, serviceProvider);
                 break;
 
+            case "model pull":
+            case "pull model":
+                await PullModelCommandAsync(ui, serviceProvider);
+                break;
+
             case "clear":
                 // Clear log - this is a bit tricky with Terminal.Gui, so we'll just add a separator
                 ui.AppendLog("");
@@ -271,6 +406,7 @@ static async Task HandleCommandAsync(string command, MoonlightTerminalUI ui, Ser
                 ui.AppendLog("  run doc      - Run code documentation workload");
                 ui.AppendLog("  run cleanup  - Run code cleanup workload");
                 ui.AppendLog("  stop         - Stop current workload (saves completed work)");
+                ui.AppendLog("  model pull   - Start container and pull/verify AI model");
                 ui.AppendLog("  report       - View model comparison report");
                 ui.AppendLog("  stats        - Show current statistics");
                 ui.AppendLog("  batch X      - Set batch size to X files");
@@ -332,8 +468,6 @@ static async Task ExecuteDocumentationWorkloadAsync(MoonlightTerminalUI ui, Serv
         initialFileCount = allRuns.Sum(r => r.FilesSuccessful + r.FilesFailed);
     }
 
-    var orchestrator = serviceProvider.GetRequiredService<WorkloadOrchestrator>();
-
     // Track progress during execution
     int filesProcessedThisRun = 0;
     int batchTotal = 0;
@@ -385,14 +519,32 @@ static async Task ExecuteDocumentationWorkloadAsync(MoonlightTerminalUI ui, Serv
             return;
         }
 
-        // Execute code documentation for the repository with progress updates
-        // Solution path and ignore projects come from workload configuration
-        var result = await orchestrator.ExecuteCodeDocumentationAsync(
-            repositoryUrl: repositoryUrl,
-            solutionPath: null, // Uses configuration value
-            ignoreProjects: null, // Uses configuration value
-            progress: progressCallback,
-            cancellationToken: cancellationToken);
+        // Check if agentic mode is enabled
+        var agenticConfig = serviceProvider.GetRequiredService<AgenticConfiguration>();
+        BatchWorkloadResult result;
+
+        if (agenticConfig.EnableAgenticMode)
+        {
+            // Use agentic orchestrator with multi-agent architecture
+            var agenticOrchestrator = serviceProvider.GetRequiredService<AgenticWorkloadOrchestrator<CodeDocWorkload>>();
+            result = await agenticOrchestrator.ExecuteBatchAsync(
+                repositoryUrl: repositoryUrl,
+                solutionPath: null, // Uses configuration value
+                ignoreProjects: null, // Uses configuration value
+                progress: progressCallback,
+                cancellationToken: cancellationToken);
+        }
+        else
+        {
+            // Use traditional orchestrator with single AI model
+            var orchestrator = serviceProvider.GetRequiredService<WorkloadOrchestrator>();
+            result = await orchestrator.ExecuteCodeDocumentationAsync(
+                repositoryUrl: repositoryUrl,
+                solutionPath: null, // Uses configuration value
+                ignoreProjects: null, // Uses configuration value
+                progress: progressCallback,
+                cancellationToken: cancellationToken);
+        }
 
         ui.AppendLog("");
         if (cancellationToken.IsCancellationRequested)
@@ -456,8 +608,6 @@ static async Task ExecuteCleanupWorkloadAsync(MoonlightTerminalUI ui, ServicePro
         initialFileCount = allRuns.Sum(r => r.FilesSuccessful + r.FilesFailed);
     }
 
-    var orchestrator = serviceProvider.GetRequiredService<WorkloadOrchestrator>();
-
     // Track progress during execution
     int filesProcessedThisRun = 0;
     int batchTotal = 0;
@@ -509,14 +659,32 @@ static async Task ExecuteCleanupWorkloadAsync(MoonlightTerminalUI ui, ServicePro
             return;
         }
 
-        // Execute code cleanup for the repository with progress updates
-        // Solution path and ignore projects come from workload configuration
-        var result = await orchestrator.ExecuteCodeCleanupAsync(
-            repositoryUrl: repositoryUrl,
-            solutionPath: null, // Uses configuration value
-            ignoreProjects: null, // Uses configuration value
-            progress: progressCallback,
-            cancellationToken: cancellationToken);
+        // Check if agentic mode is enabled
+        var agenticConfig = serviceProvider.GetRequiredService<AgenticConfiguration>();
+        BatchWorkloadResult result;
+
+        if (agenticConfig.EnableAgenticMode)
+        {
+            // Use agentic orchestrator with multi-agent architecture
+            var agenticOrchestrator = serviceProvider.GetRequiredService<AgenticWorkloadOrchestrator<CodeCleanupWorkload>>();
+            result = await agenticOrchestrator.ExecuteBatchAsync(
+                repositoryUrl: repositoryUrl,
+                solutionPath: null, // Uses configuration value
+                ignoreProjects: null, // Uses configuration value
+                progress: progressCallback,
+                cancellationToken: cancellationToken);
+        }
+        else
+        {
+            // Use traditional orchestrator with single AI model
+            var orchestrator = serviceProvider.GetRequiredService<WorkloadOrchestrator>();
+            result = await orchestrator.ExecuteCodeCleanupAsync(
+                repositoryUrl: repositoryUrl,
+                solutionPath: null, // Uses configuration value
+                ignoreProjects: null, // Uses configuration value
+                progress: progressCallback,
+                cancellationToken: cancellationToken);
+        }
 
         ui.AppendLog("");
         if (cancellationToken.IsCancellationRequested)
@@ -628,6 +796,78 @@ static async Task DisplayStatisticsAsync(MoonlightTerminalUI ui, ServiceProvider
         ui.AppendLog("═══════════════════════════════════════════════════════════════");
         ui.AppendLog("");
     }
+}
+
+static async Task PullModelCommandAsync(MoonlightTerminalUI ui, ServiceProvider serviceProvider)
+{
+    var containerManager = serviceProvider.GetRequiredService<IContainerManager>();
+    var containerConfig = serviceProvider.GetRequiredService<ContainerConfiguration>();
+    var aiConfig = serviceProvider.GetRequiredService<AIServerConfiguration>();
+
+    ui.AppendLog("");
+    ui.AppendLog("═══════════════════════════════════════════════════════════════");
+    ui.AppendLog($"              Pulling Model: {aiConfig.ModelName}");
+    ui.AppendLog("═══════════════════════════════════════════════════════════════");
+
+    // Check if local container management is enabled
+    if (!containerConfig.UseLocalContainer)
+    {
+        ui.AppendLog("ERROR: Local container management is not enabled in configuration.");
+        ui.AppendLog("Set 'Container.UseLocalContainer' to true in appsettings.json to use this command.");
+        ui.AppendLog("");
+        return;
+    }
+
+    try
+    {
+        // Check if container is running
+        ui.AppendLog($"Checking container '{containerConfig.ContainerName}' status...");
+        var isRunning = await containerManager.IsContainerRunningAsync();
+
+        if (!isRunning)
+        {
+            ui.AppendLog($"Container is not running. Starting '{containerConfig.ContainerName}'...");
+            var started = await containerManager.StartContainerAsync();
+
+            if (!started)
+            {
+                ui.AppendLog("ERROR: Failed to start container.");
+                ui.AppendLog("Ensure Docker is running and the container image exists.");
+                ui.AppendLog("");
+                return;
+            }
+
+            ui.AppendLog("Container started successfully.");
+            ui.AppendLog("Waiting for initialization...");
+            await Task.Delay(2000); // Give the server a moment to fully initialize
+        }
+        else
+        {
+            ui.AppendLog($"Container '{containerConfig.ContainerName}' is already running.");
+        }
+
+        // Verify and pull model
+        ui.AppendLog($"Verifying model '{aiConfig.ModelName}'...");
+        var modelReady = await containerManager.EnsureModelAvailableAsync(aiConfig.ModelName);
+
+        if (modelReady)
+        {
+            ui.AppendLog($"SUCCESS: Model '{aiConfig.ModelName}' is available and ready.");
+            ui.AppendLog($"Server URL: http://localhost:{containerConfig.HostPort}");
+        }
+        else
+        {
+            ui.AppendLog($"ERROR: Failed to verify or pull model '{aiConfig.ModelName}'.");
+            ui.AppendLog("Check that the model name is correct and Docker has internet access.");
+        }
+    }
+    catch (Exception ex)
+    {
+        ui.AppendLog($"ERROR: {ex.Message}");
+    }
+
+    ui.AppendLog("═══════════════════════════════════════════════════════════════");
+    ui.AppendLog("");
 }
 
 // Helper class to hold cancellation token source

@@ -5,12 +5,12 @@ namespace MoonlightAI.Core.Data.Models;
 /// </summary>
 public class BuildAttemptRecord
 {
-    public int Id { get; set; }
+    public Guid Id { get; set; }
 
     /// <summary>
     /// Foreign key to FileResultRecord.
     /// </summary>
-    public int FileResultId { get; set; }
+    public Guid FileResultId { get; set; }
 
     /// <summary>
     /// Navigation property to parent file result.
