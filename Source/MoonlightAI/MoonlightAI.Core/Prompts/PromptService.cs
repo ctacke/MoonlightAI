@@ -159,6 +159,7 @@ public class PromptService
             ("cleanup", "unused-using") => GetDefaultCleanupUnusedUsingPrompt(),
             ("cleanup", "field-to-property") => GetDefaultCleanupFieldToPropertyPrompt(),
             ("cleanup", "reorder-fields") => GetDefaultCleanupReorderFieldsPrompt(),
+            ("unittest", "method") => GetDefaultUnitTestMethodPrompt(),
             _ => $"No default prompt available for {workload}/{operation}"
         };
     }
@@ -323,6 +324,51 @@ public class PromptService
             3. Do NOT include markdown code block markers in your response
             4. The response should be valid C# code that can be directly written to the file
             5. Preserve all formatting, comments, and structure except for the specific cleanup
+            """;
+    }
+
+    private string GetDefaultUnitTestMethodPrompt()
+    {
+        return """
+            You are a C# (CSharp) xUnit unit test generator. You MUST write C# code. Do NOT write Python, JavaScript, or any other language.
+
+            Source class context (C#):
+            ```csharp
+            {classSource}
+            ```
+
+            Method to test (C#):
+            ```csharp
+            {methodSignature}
+            ```
+
+            Test namespace: {testNamespace}
+
+            CRITICAL REQUIREMENTS:
+            1. Output ONLY a single C# test method — no class wrapper, no using statements, no namespace declaration
+            2. The test method name MUST start with "{methodName}_" (e.g., {methodName}_ReturnsExpectedValue)
+            3. Use [Fact] for single-case tests or [Theory] with [InlineData] for parameterized tests
+            4. Structure the test body with // Arrange, // Act, // Assert comments
+            5. Instantiate the class under test directly — DO NOT use Mock<T>, NSubstitute, FakeItEasy, or any mocking framework
+            6. DO NOT add using statements for Moq, NSubstitute, or any mocking library
+            7. The test MUST be valid C# that compiles with .NET 8 and xUnit 2.x — no Python, no pseudocode, no mocking
+            7. Keep it simple and focused on one behavior
+
+            C# Example output format:
+            [Fact]
+            public void MethodName_WhenCalled_ReturnsExpectedValue()
+            {
+                // Arrange
+                var sut = new ClassName();
+
+                // Act
+                var result = sut.MethodName(args);
+
+                // Assert
+                Assert.Equal(expected, result);
+            }
+
+            OUTPUT (C# only):
             """;
     }
 

@@ -101,28 +101,13 @@ public class GitManager : IGitManager
             {
                 using var repo = new Repository(repositoryPath);
 
-                // Check for uncommitted changes and reset them
+                // Reset any modified tracked files back to HEAD state before creating branch
                 var status = repo.RetrieveStatus();
                 if (status.IsDirty)
                 {
-                    _logger.LogWarning("Working directory has uncommitted changes. Resetting to clean state before creating branch.");
-
-                    // Reset all changes to match HEAD
+                    _logger.LogWarning("Working directory has uncommitted changes. Resetting tracked files to HEAD before creating branch.");
                     repo.Reset(ResetMode.Hard);
-
-                    // Clean untracked files
-                    var untrackedFiles = status.Untracked.Select(item => item.FilePath).ToList();
-                    foreach (var file in untrackedFiles)
-                    {
-                        var fullPath = Path.Combine(repositoryPath, file);
-                        if (File.Exists(fullPath))
-                        {
-                            File.Delete(fullPath);
-                            _logger.LogDebug("Deleted untracked file: {FilePath}", file);
-                        }
-                    }
-
-                    _logger.LogInformation("Reset working directory to clean state");
+                    _logger.LogInformation("Reset tracked files to HEAD");
                 }
 
                 // Check if branch already exists
@@ -218,8 +203,8 @@ public class GitManager : IGitManager
                     CredentialsProvider = (url, usernameFromUrl, types) =>
                         new UsernamePasswordCredentials
                         {
-                            Username = _config.PersonalAccessToken,
-                            Password = string.Empty
+                            Username = "x-access-token",
+                            Password = _config.PersonalAccessToken
                         }
                 };
 
@@ -295,8 +280,8 @@ public class GitManager : IGitManager
         options.FetchOptions.CredentialsProvider = (url, usernameFromUrl, types) =>
             new UsernamePasswordCredentials
             {
-                Username = _config.PersonalAccessToken,
-                Password = string.Empty
+                Username = "x-access-token",
+                Password = _config.PersonalAccessToken
             };
 
         Repository.Clone(url, path, options);
@@ -307,28 +292,13 @@ public class GitManager : IGitManager
     {
         using var repo = new Repository(repositoryPath);
 
-        // Check for uncommitted changes and reset them
+        // Reset any modified tracked files back to HEAD state before pulling
         var status = repo.RetrieveStatus();
         if (status.IsDirty)
         {
-            _logger.LogWarning("Working directory has uncommitted changes. Resetting to clean state before pulling.");
-
-            // Reset all changes to match HEAD
+            _logger.LogWarning("Working directory has uncommitted changes. Resetting tracked files to HEAD before pulling.");
             repo.Reset(ResetMode.Hard);
-
-            // Clean untracked files
-            var untrackedFiles = status.Untracked.Select(item => item.FilePath).ToList();
-            foreach (var file in untrackedFiles)
-            {
-                var fullPath = Path.Combine(repositoryPath, file);
-                if (File.Exists(fullPath))
-                {
-                    File.Delete(fullPath);
-                    _logger.LogDebug("Deleted untracked file: {FilePath}", file);
-                }
-            }
-
-            _logger.LogInformation("Reset working directory to clean state");
+            _logger.LogInformation("Reset tracked files to HEAD");
         }
 
         // Fetch from remote
@@ -338,8 +308,8 @@ public class GitManager : IGitManager
             CredentialsProvider = (url, usernameFromUrl, types) =>
                 new UsernamePasswordCredentials
                 {
-                    Username = _config.PersonalAccessToken,
-                    Password = string.Empty
+                    Username = "x-access-token",
+                    Password = _config.PersonalAccessToken
                 }
         };
 

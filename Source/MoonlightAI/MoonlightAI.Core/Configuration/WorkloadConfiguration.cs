@@ -56,4 +56,9 @@ public class WorkloadConfiguration
     /// Configuration specific to Code Cleanup workloads.
     /// </summary>
     public CodeCleanupWorkloadConfiguration CodeCleanup { get; set; } = new();
+
+    /// <summary>
+    /// Configuration specific to Unit Test generation workloads.
+    /// </summary>
+    public UnitTestWorkloadConfiguration UnitTest { get; set; } = new();
 }

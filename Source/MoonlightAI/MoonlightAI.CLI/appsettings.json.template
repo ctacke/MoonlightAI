@@ -56,6 +56,11 @@
         "UseExpressionBodiedMembers": false,
         "MaxOperationsPerRun": 1
       }
+    },
+    "UnitTest": {
+      "SourceProjectPath": "src/MyProject/MyProject.csproj",
+      "TestProjectPath": "src/MyProject.Tests/MyProject.Tests.csproj",
+      "TestProjectNamespace": "MyProject.Tests"
     }
   },
   "Database": {

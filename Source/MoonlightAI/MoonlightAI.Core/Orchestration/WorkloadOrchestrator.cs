@@ -20,6 +20,7 @@ public class WorkloadOrchestrator
     private readonly IGitManager _gitManager;
     private readonly CodeDocWorkloadRunner _codeDocRunner;
     private readonly CodeCleanupWorkloadRunner _codeCleanupRunner;
+    private readonly UnitTestWorkloadRunner _unitTestRunner;
     private readonly IContainerManager _containerManager;
     private readonly IAIServer _aiServer;
     private readonly AIServerConfiguration _aiServerConfig;
@@ -32,6 +33,7 @@ public class WorkloadOrchestrator
         IGitManager gitManager,
         CodeDocWorkloadRunner codeDocRunner,
         CodeCleanupWorkloadRunner codeCleanupRunner,
+        UnitTestWorkloadRunner unitTestRunner,
         IContainerManager containerManager,
         IAIServer aiServer,
         AIServerConfiguration aiServerConfig,
@@ -43,6 +45,7 @@ public class WorkloadOrchestrator
         _gitManager = gitManager ?? throw new ArgumentNullException(nameof(gitManager));
         _codeDocRunner = codeDocRunner ?? throw new ArgumentNullException(nameof(codeDocRunner));
         _codeCleanupRunner = codeCleanupRunner ?? throw new ArgumentNullException(nameof(codeCleanupRunner));
+        _unitTestRunner = unitTestRunner ?? throw new ArgumentNullException(nameof(unitTestRunner));
         _containerManager = containerManager ?? throw new ArgumentNullException(nameof(containerManager));
         _aiServer = aiServer ?? throw new ArgumentNullException(nameof(aiServer));
         _aiServerConfig = aiServerConfig ?? throw new ArgumentNullException(nameof(aiServerConfig));
@@ -938,6 +941,198 @@ public class WorkloadOrchestrator
             await _containerManager.CleanupContainerAsync(cancellationToken);
 
             // Dispose scope
+            scope?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Generates xUnit unit tests for untested public methods in the configured source project.
+    /// </summary>
+    public async Task<BatchWorkloadResult> ExecuteUnitTestsAsync(
+        string repositoryUrl,
+        IProgress<int>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        var results = new List<WorkloadResult>();
+        var batchResult = new BatchWorkloadResult { WorkloadResults = results };
+
+        var unitTestConfig = _workloadConfig.UnitTest;
+
+        if (string.IsNullOrWhiteSpace(unitTestConfig.SourceProjectPath) ||
+            string.IsNullOrWhiteSpace(unitTestConfig.TestProjectPath))
+        {
+            _logger.LogError("UnitTest.SourceProjectPath and UnitTest.TestProjectPath must be configured");
+            batchResult.Success = false;
+            batchResult.Summary = "Unit test configuration is incomplete (missing SourceProjectPath or TestProjectPath)";
+            return batchResult;
+        }
+
+        _logger.LogInformation("Starting unit test generation for {RepositoryUrl}", repositoryUrl);
+
+        WorkloadRunRecord? runRecord = null;
+        IServiceScope? scope = null;
+        IDataService? dataService = null;
+        string branchName = string.Empty;
+
+        try
+        {
+            scope = _serviceProvider.CreateScope();
+            dataService = scope.ServiceProvider.GetRequiredService<IDataService>();
+
+            runRecord = await dataService.StartRunAsync(
+                workloadType: "UnitTests",
+                repositoryUrl: repositoryUrl,
+                branchName: $"moonlight/{DateTime.UtcNow:yyyy-MM-dd-HHmmss}-unit-tests",
+                modelName: _aiServerConfig.ModelName,
+                serverUrl: _aiServerConfig.ServerUrl,
+                configurationJson: System.Text.Json.JsonSerializer.Serialize(new { unitTestConfig }),
+                cancellationToken: cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to start database tracking, continuing without it");
+        }
+
+        try
+        {
+            _logger.LogInformation("Step 0: Ensuring AI container is running...");
+            if (!await _containerManager.EnsureContainerRunningAsync(cancellationToken))
+            {
+                batchResult.Success = false;
+                batchResult.Summary = "AI container is not running and could not be started";
+                return batchResult;
+            }
+
+            _logger.LogInformation("Step 0.5: Verifying AI server health...");
+            if (!await WaitForAIServerHealthAsync(cancellationToken))
+            {
+                batchResult.Success = false;
+                batchResult.Summary = "AI server is not responding to health checks";
+                return batchResult;
+            }
+
+            _logger.LogInformation("Step 0.55: Ensuring model is available...");
+            if (!await _containerManager.EnsureModelAvailableAsync(_aiServerConfig.ModelName, cancellationToken))
+            {
+                batchResult.Success = false;
+                batchResult.Summary = $"Failed to download or verify model: {_aiServerConfig.ModelName}";
+                return batchResult;
+            }
+
+            _logger.LogInformation("Step 0.6: Verifying model availability...");
+            var modelValidation = await ValidateModelAvailabilityAsync(cancellationToken);
+            if (!modelValidation.IsValid)
+            {
+                batchResult.Success = false;
+                batchResult.Summary = modelValidation.ErrorMessage;
+                return batchResult;
+            }
+
+            var repoConfig = new RepositoryConfiguration { RepositoryUrl = repositoryUrl };
+            _logger.LogInformation("Step 1: Cloning/pulling repository...");
+            var repositoryPath = await _gitManager.CloneOrPullAsync(repoConfig, cancellationToken);
+
+            var timestamp = DateTime.UtcNow.ToString("yyyy-MM-dd-HHmmss");
+            branchName = $"moonlight/{timestamp}-unit-tests";
+            _logger.LogInformation("Step 2: Creating branch {BranchName}...", branchName);
+            await _gitManager.CreateBranchAsync(repositoryPath, branchName, cancellationToken);
+
+            // Compute project directories from configured .csproj paths
+            var sourceProjectDirectory = Path.GetDirectoryName(unitTestConfig.SourceProjectPath) ?? string.Empty;
+            var testProjectDirectory = Path.GetDirectoryName(unitTestConfig.TestProjectPath) ?? string.Empty;
+
+            var workload = new UnitTestWorkload
+            {
+                RepositoryUrl = repositoryUrl,
+                SolutionPath = _workloadConfig.SolutionPath,
+                SourceProjectDirectory = sourceProjectDirectory,
+                TestProjectDirectory = testProjectDirectory,
+                TestProjectPath = unitTestConfig.TestProjectPath,
+                TestProjectNamespace = unitTestConfig.TestProjectNamespace
+            };
+
+            _logger.LogInformation("Step 3: Executing unit test runner...");
+            progress?.Report(-_workloadConfig.BatchSize);
+
+            var result = await _unitTestRunner.ExecuteAsync(workload, repositoryPath, cancellationToken);
+            result.BranchName = branchName;
+            results.Add(result);
+
+            progress?.Report(result.Statistics?.ItemsModified ?? 0);
+
+            if (result.IsSuccess && result.ModifiedFiles.Any())
+            {
+                _logger.LogInformation("Step 4: Committing {Count} modified file(s)...", result.ModifiedFiles.Count);
+                await _gitManager.CommitChangesAsync(repositoryPath, result.CommitMessage!, result.ModifiedFiles, cancellationToken);
+
+                _logger.LogInformation("Step 5: Pushing branch...");
+                await _gitManager.PushBranchAsync(repositoryPath, branchName, cancellationToken);
+
+                _logger.LogInformation("Step 6: Creating pull request...");
+                try
+                {
+                    var prUrl = await _gitManager.CreatePullRequestAsync(
+                        repoConfig, branchName, result.PullRequestTitle!, result.PullRequestBody!, cancellationToken);
+                    batchResult.PullRequestUrl = prUrl;
+                    _logger.LogInformation("Unit test generation completed. PR: {PrUrl}", prUrl);
+                }
+                catch (Exception prEx)
+                {
+                    _logger.LogError(prEx, "PR creation failed; branch was pushed successfully");
+                    batchResult.Summary += $" (PR creation failed: {prEx.Message})";
+                }
+            }
+            else if (result.IsSuccess)
+            {
+                _logger.LogInformation("No test files were modified, skipping commit");
+            }
+
+            batchResult.Success = result.IsSuccess;
+            batchResult.Summary = result.Summary ?? string.Empty;
+
+            if (runRecord != null && dataService != null)
+            {
+                try
+                {
+                    runRecord.EndTime = DateTime.UtcNow;
+                    runRecord.Success = batchResult.Success;
+                    runRecord.FilesSuccessful = result.ModifiedFiles.Count;
+                    runRecord.TotalItemsDocumented = result.Statistics?.ItemsModified ?? 0;
+                    runRecord.TotalPromptTokens = result.Statistics?.TotalPromptTokens ?? 0;
+                    runRecord.TotalResponseTokens = result.Statistics?.TotalResponseTokens ?? 0;
+                    runRecord.TotalBuildFailures = result.Statistics?.BuildFailures ?? 0;
+                    runRecord.TotalBuildRetries = result.Statistics?.BuildRetries ?? 0;
+                    runRecord.PullRequestUrl = batchResult.PullRequestUrl;
+                    runRecord.BranchName = branchName;
+                    await dataService.UpdateRunAsync(runRecord, cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to update database tracking");
+                }
+            }
+
+            return batchResult;
+        }
+        catch (Exception ex)
+        {
+            if (runRecord != null && dataService != null)
+            {
+                try
+                {
+                    runRecord.EndTime = DateTime.UtcNow;
+                    runRecord.Success = false;
+                    runRecord.ErrorMessage = ex.Message;
+                    await dataService.UpdateRunAsync(runRecord, cancellationToken);
+                }
+                catch { }
+            }
+            throw;
+        }
+        finally
+        {
+            _logger.LogInformation("Cleaning up AI container...");
+            await _containerManager.CleanupContainerAsync(cancellationToken);
             scope?.Dispose();
         }
     }

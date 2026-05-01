@@ -117,6 +117,9 @@ services.AddSingleton<CodeDocSanitizer>();
 // Register Workload Runners
 services.AddSingleton<CodeDocWorkloadRunner>();
 services.AddSingleton<CodeCleanupWorkloadRunner>();
+services.AddSingleton<ITestRunner, DotNetTestRunner>();
+services.AddSingleton<ICoverageAnalyzer, CoverageAnalyzer>();
+services.AddSingleton<UnitTestWorkloadRunner>();
 
 // Build service provider
 var serviceProvider = services.BuildServiceProvider();
@@ -164,6 +167,7 @@ ui.AppendLog("");
 ui.AppendLog("Available Commands:");
 ui.AppendLog("  run doc      - Run code documentation workload");
 ui.AppendLog("  run cleanup  - Run code cleanup workload");
+ui.AppendLog("  run tests    - Run unit test generation workload");
 ui.AppendLog("  stop         - Stop current workload (saves completed work)");
 ui.AppendLog("  report       - View model comparison report");
 ui.AppendLog("  stats        - Show current statistics");
@@ -218,8 +222,13 @@ static async Task HandleCommandAsync(string command, MoonlightTerminalUI ui, Ser
                     await ExecuteCleanupWorkloadAsync(ui, serviceProvider, repoConfig, cancellationHolder.CancellationTokenSource.Token);
                     break;
 
+                case "tests":
+                case "test":
+                    await ExecuteUnitTestWorkloadAsync(ui, serviceProvider, repoConfig, cancellationHolder.CancellationTokenSource.Token);
+                    break;
+
                 default:
-                    ui.AppendLog($"ERROR: Unknown workload type '{workloadType}'. Available: doc, cleanup");
+                    ui.AppendLog($"ERROR: Unknown workload type '{workloadType}'. Available: doc, cleanup, tests");
                     break;
             }
 
@@ -270,6 +279,7 @@ static async Task HandleCommandAsync(string command, MoonlightTerminalUI ui, Ser
                 ui.AppendLog("Available Commands:");
                 ui.AppendLog("  run doc      - Run code documentation workload");
                 ui.AppendLog("  run cleanup  - Run code cleanup workload");
+                ui.AppendLog("  run tests    - Run unit test generation workload");
                 ui.AppendLog("  stop         - Stop current workload (saves completed work)");
                 ui.AppendLog("  report       - View model comparison report");
                 ui.AppendLog("  stats        - Show current statistics");
@@ -562,6 +572,59 @@ static async Task ExecuteCleanupWorkloadAsync(MoonlightTerminalUI ui, ServicePro
             ui.UpdateModelStatistics(modelStats);
         }
     }
+}
+
+static async Task ExecuteUnitTestWorkloadAsync(MoonlightTerminalUI ui, ServiceProvider serviceProvider, RepositoryConfigurations repoConfig, CancellationToken cancellationToken)
+{
+    ui.SetStatus("Running unit test workload... (type 'stop' to cancel)");
+    ui.AppendLog("Starting unit test generation workload...");
+
+    var orchestrator = serviceProvider.GetRequiredService<WorkloadOrchestrator>();
+
+    var progressCallback = new Progress<int>(value =>
+    {
+        if (value < 0)
+            ui.UpdateBatchProgress(0, -value);
+        else
+            ui.UpdateBatchProgress(value, value);
+    });
+
+    try
+    {
+        var repositoryUrl = repoConfig.Repositories.FirstOrDefault()?.RepositoryUrl;
+        if (string.IsNullOrEmpty(repositoryUrl))
+        {
+            ui.AppendLog("ERROR: No repository configured in appsettings.json");
+            ui.SetStatus("Idle");
+            return;
+        }
+
+        var result = await orchestrator.ExecuteUnitTestsAsync(
+            repositoryUrl: repositoryUrl,
+            progress: progressCallback,
+            cancellationToken: cancellationToken);
+
+        ui.AppendLog("");
+        ui.AppendLog(cancellationToken.IsCancellationRequested
+            ? $"Workload STOPPED by user: {result.Summary}"
+            : $"Workload completed: {result.Summary}");
+
+        if (!string.IsNullOrEmpty(result.PullRequestUrl))
+            ui.AppendLog($"Pull Request: {result.PullRequestUrl}");
+    }
+    catch (OperationCanceledException)
+    {
+        ui.AppendLog("");
+        ui.AppendLog("Workload cancelled.");
+    }
+    catch (Exception ex)
+    {
+        ui.AppendLog("");
+        ui.AppendLog($"ERROR: {ex.Message}");
+    }
+
+    ui.SetStatus("Idle");
+    ui.ClearBatchProgress();
 }
 
 static async Task DisplayComparisonReportAsync(MoonlightTerminalUI ui, ServiceProvider serviceProvider)
