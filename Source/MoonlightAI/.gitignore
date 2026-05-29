@@ -423,3 +423,5 @@ appsettings*.json
 # MoonlightAI debug files
 **/.moonlight-debug/
 *.bak
+
+!Build/
