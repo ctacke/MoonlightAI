@@ -1,0 +1,18 @@
+The following test method is failing. Fix it.
+
+TEST METHOD NAME: {methodName}
+
+CURRENT TEST METHOD:
+```csharp
+{methodCode}
+```
+
+SOURCE CLASS (for reference):
+```csharp
+{classCode}
+```
+
+ERRORS:
+{errors}
+
+Return ONLY the fixed test method body — no class wrapper, no namespace, no using directives.

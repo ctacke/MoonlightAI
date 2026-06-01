@@ -56,7 +56,20 @@
         "UseExpressionBodiedMembers": false,
         "MaxOperationsPerRun": 1
       }
+    },
+    "UnitTests": {
+      "MaxRepairAttempts": 5,
+      "MaxTypesPerRun": 10,
+      "SkipTypesWithExistingTests": true
     }
+  },
+  "TestGeneration": {
+    "Provider": "claude",
+    "ApiKey": "your-anthropic-api-key-here",
+    "ModelName": "claude-sonnet-4-6",
+    "Temperature": 0.3,
+    "MaxTokens": 4096,
+    "TimeoutSeconds": 120
   },
   "Database": {
     "DatabasePath": "F:\\repos\\ctacke\\MoonlightAI\\moonlight.db",

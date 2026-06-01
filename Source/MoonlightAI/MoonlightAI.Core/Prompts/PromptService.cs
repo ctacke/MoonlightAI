@@ -159,6 +159,10 @@ public class PromptService
             ("cleanup", "unused-using") => GetDefaultCleanupUnusedUsingPrompt(),
             ("cleanup", "field-to-property") => GetDefaultCleanupFieldToPropertyPrompt(),
             ("cleanup", "reorder-fields") => GetDefaultCleanupReorderFieldsPrompt(),
+            ("unittests", "generate-system") => GetDefaultUnitTestGenerateSystemPrompt(),
+            ("unittests", "generate-user") => GetDefaultUnitTestGenerateUserPrompt(),
+            ("unittests", "repair-system") => GetDefaultUnitTestRepairSystemPrompt(),
+            ("unittests", "repair-user") => GetDefaultUnitTestRepairUserPrompt(),
             _ => $"No default prompt available for {workload}/{operation}"
         };
     }
@@ -353,6 +357,94 @@ public class PromptService
             3. Do NOT include markdown code block markers in your response
             4. The response should be valid C# code that can be directly written to the file
             5. Preserve all formatting, comments, and structure except for the specific cleanup
+            """;
+    }
+
+    private string GetDefaultUnitTestGenerateSystemPrompt()
+    {
+        return """
+            You are an expert C# test engineer. Generate xUnit unit tests following these strict rules:
+
+            FRAMEWORKS:
+            - xUnit [Fact] for single-scenario tests; [Theory] + [InlineData] for parameterized tests
+            - Moq for all interface/abstract dependencies
+            - FluentAssertions v7 for all assertions (Should().Be(), Should().Throw<T>(), Should().NotBeNull(), etc.)
+
+            STYLE:
+            - Arrange / Act / Assert pattern with // arrange, // act, // assert comments
+            - Test method naming: MethodName_WhenCondition_ExpectedBehavior()
+            - One test method per response
+
+            FORMAT:
+            - Return ONLY the test method body — no class declaration, no namespace, no using statements
+            - Include Moq setup in the arrange section
+            - The method must compile correctly given the class under test is available
+
+            DO NOT:
+            - Test private methods
+            - Test trivial auto-properties
+            - Add explanations or markdown outside the method body
+            """;
+    }
+
+    private string GetDefaultUnitTestGenerateUserPrompt()
+    {
+        return """
+            Write ONE unit test for the method described below.
+
+            TARGET METHOD: {methodSignature}
+
+            SOURCE CLASS:
+            ```csharp
+            {classCode}
+            ```
+
+            EXISTING TEST NAMES (do not duplicate these):
+            {existingTestNames}
+
+            TEST CLASS NAMESPACE: {testNamespace}
+
+            Focus: {testFocus}
+
+            Return ONLY the test method — no class wrapper, no namespace, no using directives.
+            """;
+    }
+
+    private string GetDefaultUnitTestRepairSystemPrompt()
+    {
+        return """
+            You are a C# test repair expert. Fix the failing test method described below.
+
+            Rules:
+            - Keep the same test method name
+            - Fix compilation errors and runtime failures
+            - Keep Arrange/Act/Assert structure
+            - Return ONLY the corrected test method body — no class, no namespace, no using statements
+            - Do not add explanations or comments about what you changed
+            """;
+    }
+
+    private string GetDefaultUnitTestRepairUserPrompt()
+    {
+        return """
+            The following test method is failing. Fix it.
+
+            TEST METHOD NAME: {methodName}
+
+            CURRENT TEST METHOD:
+            ```csharp
+            {methodCode}
+            ```
+
+            SOURCE CLASS (for reference):
+            ```csharp
+            {classCode}
+            ```
+
+            ERRORS:
+            {errors}
+
+            Return ONLY the fixed test method body — no class wrapper, no namespace, no using directives.
             """;
     }
 }

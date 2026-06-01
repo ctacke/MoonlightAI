@@ -15,6 +15,8 @@ using MoonlightAI.Core.Orchestration;
 using MoonlightAI.Core.Prompts;
 using MoonlightAI.Core.Reporting;
 using MoonlightAI.Core.Servers;
+using MoonlightAI.Core.TestGeneration;
+using MoonlightAI.Core.TestGeneration.Providers;
 using MoonlightAI.Core.Workloads;
 using MoonlightAI.Core.Workloads.Runners;
 
@@ -49,8 +51,19 @@ configuration.GetSection(DatabaseConfiguration.SectionName).Bind(databaseConfig)
 var promptConfig = new PromptConfiguration();
 configuration.GetSection(PromptConfiguration.SectionName).Bind(promptConfig);
 
+var testGenConfig = new TestGenerationModelConfiguration();
+configuration.GetSection(TestGenerationModelConfiguration.SectionName).Bind(testGenConfig);
+
 // Create Terminal UI
 using var ui = new MoonlightTerminalUI(aiServerConfig, repoConfig, workloadConfig, containerConfig, databaseConfig);
+
+// Overlay test-generation config from environment variable if set
+if (string.IsNullOrWhiteSpace(testGenConfig.ApiKey))
+{
+    var envKey = Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY");
+    if (!string.IsNullOrWhiteSpace(envKey))
+        testGenConfig.ApiKey = envKey;
+}
 
 // Configure services
 var services = new ServiceCollection();
@@ -73,6 +86,7 @@ services.AddSingleton(containerConfig);
 services.AddSingleton(workloadConfig);
 services.AddSingleton(databaseConfig);
 services.AddSingleton(promptConfig);
+services.AddSingleton(testGenConfig);
 
 // Register HttpClient and AI Server
 services.AddHttpClient<IAIServer, CodeLlamaServer>();
@@ -117,6 +131,13 @@ services.AddSingleton<CodeDocSanitizer>();
 // Register Workload Runners
 services.AddSingleton<CodeDocWorkloadRunner>();
 services.AddSingleton<CodeCleanupWorkloadRunner>();
+services.AddSingleton<UnitTestWorkloadRunner>();
+
+// Register Test Generation services
+services.AddHttpClient<ITestGenerationModel, ClaudeTestGenerationModel>();
+services.AddSingleton<ITestProjectManager, TestProjectManager>();
+services.AddSingleton<ITestRunner, DotNetTestRunner>();
+services.AddSingleton<UnitTestOrchestrator>();
 
 // Build service provider
 var serviceProvider = services.BuildServiceProvider();
@@ -164,6 +185,7 @@ ui.AppendLog("");
 ui.AppendLog("Available Commands:");
 ui.AppendLog("  run doc      - Run code documentation workload");
 ui.AppendLog("  run cleanup  - Run code cleanup workload");
+ui.AppendLog("  run tests    - Run unit test generation workload");
 ui.AppendLog("  stop         - Stop current workload (saves completed work)");
 ui.AppendLog("  report       - View model comparison report");
 ui.AppendLog("  stats        - Show current statistics");
@@ -218,8 +240,14 @@ static async Task HandleCommandAsync(string command, MoonlightTerminalUI ui, Ser
                     await ExecuteCleanupWorkloadAsync(ui, serviceProvider, repoConfig, cancellationHolder.CancellationTokenSource.Token);
                     break;
 
+                case "tests":
+                case "test":
+                case "unittests":
+                    await ExecuteUnitTestWorkloadAsync(ui, serviceProvider, repoConfig, cancellationHolder.CancellationTokenSource.Token);
+                    break;
+
                 default:
-                    ui.AppendLog($"ERROR: Unknown workload type '{workloadType}'. Available: doc, cleanup");
+                    ui.AppendLog($"ERROR: Unknown workload type '{workloadType}'. Available: doc, cleanup, tests");
                     break;
             }
 
@@ -270,6 +298,7 @@ static async Task HandleCommandAsync(string command, MoonlightTerminalUI ui, Ser
                 ui.AppendLog("Available Commands:");
                 ui.AppendLog("  run doc      - Run code documentation workload");
                 ui.AppendLog("  run cleanup  - Run code cleanup workload");
+                ui.AppendLog("  run tests    - Run unit test generation workload (requires ANTHROPIC_API_KEY)");
                 ui.AppendLog("  stop         - Stop current workload (saves completed work)");
                 ui.AppendLog("  report       - View model comparison report");
                 ui.AppendLog("  stats        - Show current statistics");
@@ -562,6 +591,71 @@ static async Task ExecuteCleanupWorkloadAsync(MoonlightTerminalUI ui, ServicePro
             ui.UpdateModelStatistics(modelStats);
         }
     }
+}
+
+static async Task ExecuteUnitTestWorkloadAsync(MoonlightTerminalUI ui, ServiceProvider serviceProvider, RepositoryConfigurations repoConfig, CancellationToken cancellationToken)
+{
+    ui.SetStatus("Running unit test generation... (type 'stop' to cancel)");
+    ui.AppendLog("Starting unit test generation workload...");
+
+    var orchestrator = serviceProvider.GetRequiredService<UnitTestOrchestrator>();
+    var testGenConfig = serviceProvider.GetRequiredService<TestGenerationModelConfiguration>();
+
+    if (string.IsNullOrWhiteSpace(testGenConfig.ApiKey))
+    {
+        ui.AppendLog("ERROR: No API key configured for test generation.");
+        ui.AppendLog("Set 'TestGeneration.ApiKey' in appsettings.json or the ANTHROPIC_API_KEY environment variable.");
+        ui.SetStatus("Idle");
+        return;
+    }
+
+    var repositoryUrl = repoConfig.Repositories.FirstOrDefault()?.RepositoryUrl;
+    if (string.IsNullOrEmpty(repositoryUrl))
+    {
+        ui.AppendLog("ERROR: No repository configured in appsettings.json");
+        ui.SetStatus("Idle");
+        return;
+    }
+
+    var repoConfiguration = repoConfig.Repositories.First();
+
+    var progress = new Progress<string>(msg => ui.AppendLog($"  {msg}"));
+
+    try
+    {
+        var result = await orchestrator.ExecuteAsync(
+            repoConfiguration,
+            solutionPath: null,
+            ignoreProjects: null,
+            progress: progress,
+            cancellationToken: cancellationToken);
+
+        ui.AppendLog("");
+        ui.AppendLog($"Unit test generation complete: {result.Summary}");
+
+        foreach (var typeResult in result.TypeResults.Where(r => r.Success && r.PullRequestUrl != null))
+        {
+            ui.AppendLog($"  PR for {typeResult.TypeName}: {typeResult.PullRequestUrl}");
+        }
+
+        var failed = result.TypeResults.Where(r => !r.Success).ToList();
+        if (failed.Any())
+        {
+            ui.AppendLog($"  Failed types: {string.Join(", ", failed.Select(r => r.TypeName))}");
+        }
+    }
+    catch (OperationCanceledException)
+    {
+        ui.AppendLog("");
+        ui.AppendLog("Unit test generation cancelled.");
+    }
+    catch (Exception ex)
+    {
+        ui.AppendLog("");
+        ui.AppendLog($"ERROR: {ex.Message}");
+    }
+
+    ui.SetStatus("Idle");
 }
 
 static async Task DisplayComparisonReportAsync(MoonlightTerminalUI ui, ServiceProvider serviceProvider)

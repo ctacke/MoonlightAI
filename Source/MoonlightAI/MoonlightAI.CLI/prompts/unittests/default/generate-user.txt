@@ -1,0 +1,17 @@
+Write ONE unit test for the method described below.
+
+TARGET METHOD: {methodSignature}
+
+SOURCE CLASS:
+```csharp
+{classCode}
+```
+
+EXISTING TEST NAMES (do not duplicate these):
+{existingTestNames}
+
+TEST CLASS NAMESPACE: {testNamespace}
+
+Focus: {testFocus}
+
+Return ONLY the test method — no class wrapper, no namespace, no using directives.

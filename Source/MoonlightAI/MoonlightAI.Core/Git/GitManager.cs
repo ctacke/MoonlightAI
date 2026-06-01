@@ -376,6 +376,30 @@ public class GitManager : IGitManager
     }
 
     /// <inheritdoc/>
+    public Task CheckoutBranchAsync(string repositoryPath, string branchName, CancellationToken cancellationToken = default)
+    {
+        return Task.Run(() =>
+        {
+            try
+            {
+                using var repo = new Repository(repositoryPath);
+
+                var branch = repo.Branches[branchName]
+                    ?? throw new InvalidOperationException($"Branch '{branchName}' does not exist in {repositoryPath}");
+
+                Commands.Checkout(repo, branch);
+
+                _logger.LogInformation("Checked out branch: {BranchName}", branchName);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to checkout branch {BranchName} in {RepositoryPath}", branchName, repositoryPath);
+                throw;
+            }
+        }, cancellationToken);
+    }
+
+    /// <inheritdoc/>
     public async Task RevertFileAsync(string repositoryPath, string filePath, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(repositoryPath))

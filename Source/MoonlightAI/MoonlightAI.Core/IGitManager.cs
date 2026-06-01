@@ -67,4 +67,12 @@ public interface IGitManager
     /// <param name="filePath">Relative path to the file to revert.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     Task RevertFileAsync(string repositoryPath, string filePath, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Checks out an existing branch in the local repository.
+    /// </summary>
+    /// <param name="repositoryPath">Local path to the repository.</param>
+    /// <param name="branchName">Name of the branch to check out.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    Task CheckoutBranchAsync(string repositoryPath, string branchName, CancellationToken cancellationToken = default);
 }
