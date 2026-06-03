@@ -1,4 +1,6 @@
 using Microsoft.EntityFrameworkCore;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -19,6 +21,9 @@ using MoonlightAI.Core.TestGeneration;
 using MoonlightAI.Core.TestGeneration.Providers;
 using MoonlightAI.Core.Workloads;
 using MoonlightAI.Core.Workloads.Runners;
+
+// Create appsettings.json with placeholder values if it doesn't exist
+EnsureAppSettingsExists(Directory.GetCurrentDirectory());
 
 // Build configuration
 var configuration = new ConfigurationBuilder()
@@ -186,7 +191,9 @@ ui.AppendLog("Available Commands:");
 ui.AppendLog("  run doc      - Run code documentation workload");
 ui.AppendLog("  run cleanup  - Run code cleanup workload");
 ui.AppendLog("  run tests    - Run unit test generation workload");
-ui.AppendLog("  stop         - Stop current workload (saves completed work)");
+ui.AppendLog("  config repo      - Set the target repository");
+ui.AppendLog("  config solution  - Set solution path (or click Solution in header)");
+ui.AppendLog("  stop             - Stop current workload (saves completed work)");
 ui.AppendLog("  report       - View model comparison report");
 ui.AppendLog("  stats        - Show current statistics");
 ui.AppendLog("  batch X      - Set batch size to X files");
@@ -208,6 +215,33 @@ static async Task HandleCommandAsync(string command, MoonlightTerminalUI ui, Ser
 
     try
     {
+        // Handle 'config' command with subcommands
+        if (cmd.StartsWith("config "))
+        {
+            var parts = command.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 2)
+            {
+                ui.AppendLog("ERROR: 'config' requires a subcommand. Usage: config repo");
+                return;
+            }
+
+            switch (parts[1].ToLowerInvariant())
+            {
+                case "repo":
+                    HandleConfigRepo(ui, repoConfig);
+                    break;
+
+                case "solution":
+                    HandleConfigSolution(ui, serviceProvider, repoConfig);
+                    break;
+
+                default:
+                    ui.AppendLog($"ERROR: Unknown config target '{parts[1]}'. Available: repo, solution");
+                    break;
+            }
+            return;
+        }
+
         // Handle 'run' command with subcommands
         if (cmd.StartsWith("run "))
         {
@@ -299,7 +333,9 @@ static async Task HandleCommandAsync(string command, MoonlightTerminalUI ui, Ser
                 ui.AppendLog("  run doc      - Run code documentation workload");
                 ui.AppendLog("  run cleanup  - Run code cleanup workload");
                 ui.AppendLog("  run tests    - Run unit test generation workload (requires ANTHROPIC_API_KEY)");
-                ui.AppendLog("  stop         - Stop current workload (saves completed work)");
+                ui.AppendLog("  config repo      - Set the target repository (URL or local path)");
+                ui.AppendLog("  config solution  - Set solution path (or click Solution in header)");
+                ui.AppendLog("  stop             - Stop current workload (saves completed work)");
                 ui.AppendLog("  report       - View model comparison report");
                 ui.AppendLog("  stats        - Show current statistics");
                 ui.AppendLog("  batch X      - Set batch size to X files");
@@ -722,6 +758,268 @@ static async Task DisplayStatisticsAsync(MoonlightTerminalUI ui, ServiceProvider
         ui.AppendLog("═══════════════════════════════════════════════════════════════");
         ui.AppendLog("");
     }
+}
+
+static void HandleConfigSolution(MoonlightTerminalUI ui, ServiceProvider serviceProvider, RepositoryConfigurations repoConfig)
+{
+    var workloadConfig = serviceProvider.GetRequiredService<WorkloadConfiguration>();
+    var gitHubConfig   = serviceProvider.GetRequiredService<GitHubConfiguration>();
+
+    // Start the browser at the repos working directory, falling back to home
+    var startDir = Directory.Exists(gitHubConfig.WorkingDirectory)
+        ? Path.GetFullPath(gitHubConfig.WorkingDirectory)
+        : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+    var chosen = ui.ShowSolutionFileBrowserDialog(startDir);
+    if (chosen == null)
+    {
+        ui.AppendLog("Solution configuration cancelled.");
+        return;
+    }
+
+    // Walk up from the solution file to find the git root
+    var gitRoot = FindGitRoot(Path.GetDirectoryName(chosen) ?? chosen);
+
+    // Store path relative to git root (forward slashes for cross-platform portability)
+    var solutionStorePath = gitRoot != null
+        ? Path.GetRelativePath(gitRoot, chosen).Replace('\\', '/')
+        : chosen;
+
+    workloadConfig.SolutionPath = solutionStorePath;
+    var saved = UpdateSolutionInAppSettings(solutionStorePath);
+
+    // Auto-fill repository URL from git remote origin
+    if (gitRoot != null)
+    {
+        var remoteUrl = ReadGitRemoteUrl(gitRoot);
+        if (remoteUrl != null)
+        {
+            if (repoConfig.Repositories.Count > 0)
+                repoConfig.Repositories[0].RepositoryUrl = remoteUrl;
+            else
+                repoConfig.Repositories.Add(new RepositoryConfiguration { RepositoryUrl = remoteUrl });
+
+            UpdateRepoInAppSettings(remoteUrl);
+            ui.AppendLog($"Repository auto-detected: {remoteUrl}");
+        }
+    }
+
+    ui.UpdateStatus();
+    ui.AppendLog(saved
+        ? $"Solution set to: {solutionStorePath}"
+        : $"Solution set to: {solutionStorePath} (note: could not save to appsettings.json)");
+}
+
+static string? FindGitRoot(string startDir)
+{
+    var dir = startDir;
+    while (!string.IsNullOrEmpty(dir))
+    {
+        if (Directory.Exists(Path.Combine(dir, ".git")))
+            return dir;
+        var parent = Path.GetDirectoryName(dir);
+        if (parent == dir) break;
+        dir = parent!;
+    }
+    return null;
+}
+
+static string? ReadGitRemoteUrl(string gitRoot)
+{
+    var configPath = Path.Combine(gitRoot, ".git", "config");
+    if (!File.Exists(configPath)) return null;
+
+    try
+    {
+        var content = File.ReadAllText(configPath);
+        var match = System.Text.RegularExpressions.Regex.Match(
+            content,
+            @"\[remote\s+""origin""\][^\[]*?url\s*=\s*([^\r\n]+)",
+            System.Text.RegularExpressions.RegexOptions.Singleline);
+        return match.Success ? match.Groups[1].Value.Trim() : null;
+    }
+    catch { return null; }
+}
+
+static bool UpdateSolutionInAppSettings(string newSolutionPath)
+{
+    var path = Path.Combine(Directory.GetCurrentDirectory(), "appsettings.json");
+    if (!File.Exists(path)) return false;
+
+    try
+    {
+        var content = File.ReadAllText(path);
+        var doc = JsonNode.Parse(content)?.AsObject();
+        if (doc == null) return false;
+
+        if (doc["Workload"]?.AsObject() is { } workload)
+            workload["SolutionPath"] = newSolutionPath;
+        else
+            doc["Workload"] = new JsonObject { ["SolutionPath"] = newSolutionPath };
+
+        File.WriteAllText(path, doc.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        return true;
+    }
+    catch { return false; }
+}
+
+static void HandleConfigRepo(MoonlightTerminalUI ui, RepositoryConfigurations repoConfig)
+{
+    var current = repoConfig.Repositories.FirstOrDefault()?.RepositoryUrl ?? string.Empty;
+    var newValue = ui.ShowRepoConfigDialog(current);
+
+    if (newValue == null)
+    {
+        ui.AppendLog("Repository configuration cancelled.");
+        return;
+    }
+
+    // Update in-memory config
+    if (repoConfig.Repositories.Count > 0)
+        repoConfig.Repositories[0].RepositoryUrl = newValue;
+    else
+        repoConfig.Repositories.Add(new RepositoryConfiguration { RepositoryUrl = newValue });
+
+    // Persist to appsettings.json
+    var saved = UpdateRepoInAppSettings(newValue);
+
+    ui.UpdateStatus();
+    ui.AppendLog(saved
+        ? $"Repository set to: {newValue}"
+        : $"Repository set to: {newValue} (warning: could not save to appsettings.json)");
+}
+
+static bool UpdateRepoInAppSettings(string newUrl)
+{
+    var path = Path.Combine(Directory.GetCurrentDirectory(), "appsettings.json");
+    if (!File.Exists(path))
+        return false;
+
+    try
+    {
+        var content = File.ReadAllText(path);
+        var doc = JsonNode.Parse(content)?.AsObject();
+        if (doc == null) return false;
+
+        var repos = doc["Repositories"]?.AsArray();
+        if (repos == null)
+        {
+            repos = new JsonArray();
+            doc["Repositories"] = repos;
+        }
+
+        if (repos.Count > 0)
+        {
+            repos[0]!.AsObject()["RepositoryUrl"] = newUrl;
+        }
+        else
+        {
+            repos.Add(new JsonObject { ["RepositoryUrl"] = newUrl });
+        }
+
+        File.WriteAllText(path, doc.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        return true;
+    }
+    catch
+    {
+        return false;
+    }
+}
+
+static void EnsureAppSettingsExists(string directory)
+{
+    var path = Path.Combine(directory, "appsettings.json");
+    if (File.Exists(path))
+        return;
+
+    Console.WriteLine($"appsettings.json not found — creating default at {path}");
+    Console.WriteLine("Edit the file to configure your GitHub PAT, repository URLs, and API keys before running workloads.");
+
+    const string defaultContent = """
+        {
+          "AIServer": {
+            "ServerUrl": "http://localhost:11434",
+            "ModelName": "codellama:13b-instruct",
+            "TimeoutSeconds": 300
+          },
+          "Container": {
+            "UseLocalContainer": false,
+            "ImageName": "moonlight-llm-server",
+            "ContainerName": "moonlight-llm-server",
+            "HostPort": 11434,
+            "ModelsPath": "./ollama-models",
+            "AutoStart": true,
+            "AutoStop": true,
+            "PruneAfterStop": true
+          },
+          "Prompts": {
+            "Directory": "./prompts",
+            "EnableCustomPrompts": true
+          },
+          "GitHub": {
+            "PersonalAccessToken": "your-github-pat-here",
+            "DefaultBranch": "main",
+            "WorkingDirectory": "./repositories",
+            "UserName": "MoonlightAI",
+            "UserEmail": "moonlight@example.com"
+          },
+          "Repositories": [
+            {
+              "RepositoryUrl": "https://github.com/MyOrg/MyRepo"
+            }
+          ],
+          "Workload": {
+            "BatchSize": 10,
+            "ValidateBuilds": true,
+            "MaxBuildRetries": 2,
+            "RevertOnBuildFailure": true,
+            "SolutionPath": "path/in/repo/to/solution.slnx",
+            "IgnoreProjects": [],
+            "CodeDocumentation": {
+              "DocumentVisibility": "Public"
+            },
+            "CodeCleanup": {
+              "Options": {
+                "RemoveUnusedVariables": true,
+                "RemoveUnusedUsings": true,
+                "ConvertPublicFieldsToProperties": true,
+                "ReorderPrivateFields": true,
+                "ExtractMagicNumbers": false,
+                "SimplifyBooleanExpressions": false,
+                "RemoveRedundantCode": false,
+                "SimplifyStringOperations": false,
+                "UseExpressionBodiedMembers": false,
+                "MaxOperationsPerRun": 1
+              }
+            },
+            "UnitTests": {
+              "MaxRepairAttempts": 5,
+              "MaxTypesPerRun": 10,
+              "SkipTypesWithExistingTests": true
+            }
+          },
+          "TestGeneration": {
+            "Provider": "claude",
+            "ApiKey": "your-anthropic-api-key-here",
+            "ModelName": "claude-sonnet-4-6",
+            "Temperature": 0.3,
+            "MaxTokens": 4096,
+            "TimeoutSeconds": 120
+          },
+          "Database": {
+            "DatabasePath": "./moonlight.db",
+            "EnableDetailedLogging": false
+          },
+          "Logging": {
+            "LogLevel": {
+              "Default": "Information",
+              "Microsoft": "Warning"
+            }
+          }
+        }
+        """;
+
+    File.WriteAllText(path, defaultContent);
 }
 
 // Helper class to hold cancellation token source

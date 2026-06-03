@@ -82,6 +82,13 @@ public class MoonlightTerminalUI : IDisposable
 
         _statusFrame.Add(_statusLabel);
 
+        // Clicking the Solution line (Y=4) in the config header triggers solution config
+        _statusLabel.MouseClick += (e) =>
+        {
+            if (e.MouseEvent.Y == 4)
+                CommandEntered?.Invoke(this, "config solution");
+        };
+
         // Middle panel: Scrolling log output
         _logFrame = new FrameView("Workload Output")
         {
@@ -330,6 +337,338 @@ Database: {dbPath}";
     {
         _currentModelStats = stats;
         UpdateStatus();
+    }
+
+    /// <summary>
+    /// Shows a modal dialog that lets the user type or browse to a git repository.
+    /// Returns the confirmed value, or null if the user cancelled.
+    /// </summary>
+    public string? ShowRepoConfigDialog(string currentValue)
+    {
+        string? result = null;
+
+        // Fixed-width text field plus a small [..] browse button on the same row.
+        // No separate browse-button row — that approach caused layout overlaps.
+        const int dialogWidth = 70;
+        const int fieldWidth = 58;
+        const int browseX = fieldWidth + 2; // one gap after field
+
+        var urlField = new TextField(currentValue) { X = 1, Y = 2, Width = fieldWidth };
+        var statusLabel = new Label("") { X = 1, Y = 4, Width = dialogWidth - 4 };
+
+        void OpenBrowser()
+        {
+            var chosen = ShowFolderBrowserDialog(urlField.Text?.ToString() ?? string.Empty);
+            if (chosen != null)
+            {
+                urlField.Text = chosen;
+                statusLabel.Text = "";
+            }
+        }
+
+        // Double-click on the text field opens the folder browser directly
+        urlField.MouseClick += (e) =>
+        {
+            if (e.MouseEvent.Flags.HasFlag(MouseFlags.Button1DoubleClicked))
+            {
+                e.Handled = true;
+                OpenBrowser();
+            }
+        };
+
+        // Small inline button on the same row as the text field
+        var browseBtn = new Button("..") { X = browseX, Y = 2 };
+        browseBtn.Clicked += () => OpenBrowser();
+
+        var okBtn = new Button("OK", is_default: true);
+        okBtn.Clicked += () =>
+        {
+            var value = urlField.Text?.ToString()?.Trim() ?? string.Empty;
+            var error = ValidateRepoInput(value);
+            if (error != null)
+            {
+                statusLabel.Text = error;
+                return;
+            }
+            result = value;
+            Application.RequestStop();
+        };
+
+        var cancelBtn = new Button("Cancel");
+        cancelBtn.Clicked += () => Application.RequestStop();
+
+        var dialog = new Dialog("Configure Repository", dialogWidth, 10, okBtn, cancelBtn);
+
+        dialog.Add(
+            new Label("Repository URL or local folder path:") { X = 1, Y = 1 },
+            urlField,
+            browseBtn,
+            statusLabel
+        );
+
+        // Terminal.Gui v1 Dialog gives initial focus to its first button.
+        // AddIdle runs on the next event-loop tick (after render) so SetFocus lands correctly.
+        Application.MainLoop.AddIdle(() => { urlField.SetFocus(); return false; });
+
+        Application.Run(dialog);
+
+        return result;
+    }
+
+    /// <summary>
+    /// File browser for .sln/.slnx files. Double-click a directory to navigate,
+    /// double-click a solution file to select it.
+    /// </summary>
+    public string? ShowSolutionFileBrowserDialog(string startPath)
+    {
+        var currentPath = Directory.Exists(startPath)
+            ? startPath
+            : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+        string? result = null;
+        var items = new List<string>();
+
+        var pathLabel = new Label("") { X = 1, Y = 1, Width = Dim.Fill(2) };
+        var fileLabel = new Label("") { X = 1, Y = 2, Width = Dim.Fill(2) };
+        var dirList   = new ListView(items) { X = 1, Y = 4, Width = Dim.Fill(2), Height = Dim.Fill(3) };
+
+        void Refresh()
+        {
+            items.Clear();
+            fileLabel.Text = "";
+
+            var isRoot = string.Equals(
+                currentPath.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar,
+                Path.GetPathRoot(currentPath), StringComparison.OrdinalIgnoreCase);
+
+            if (isRoot)
+            {
+                foreach (var d in DriveInfo.GetDrives().Where(d => d.IsReady))
+                    items.Add($"[{d.RootDirectory.FullName}]");
+            }
+            else
+            {
+                items.Add("[ .. ]");
+            }
+
+            try
+            {
+                items.AddRange(
+                    Directory.GetDirectories(currentPath)
+                        .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+                        .Select(p => Path.GetFileName(p) + Path.DirectorySeparatorChar));
+
+                items.AddRange(
+                    Directory.GetFiles(currentPath, "*.sln")
+                        .Concat(Directory.GetFiles(currentPath, "*.slnx"))
+                        .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+                        .Select(Path.GetFileName)!);
+            }
+            catch (UnauthorizedAccessException) { items.Add("(access denied)"); }
+
+            dirList.SetSource(items);
+
+            pathLabel.Text = currentPath.Length > 62
+                ? "..." + currentPath[^59..]
+                : currentPath;
+        }
+
+        dirList.SelectedItemChanged += (args) =>
+        {
+            var item = args.Value?.ToString() ?? string.Empty;
+            fileLabel.Text = item.EndsWith(".sln", StringComparison.OrdinalIgnoreCase)
+                          || item.EndsWith(".slnx", StringComparison.OrdinalIgnoreCase)
+                ? $"Will select: {item}"
+                : "";
+        };
+
+        dirList.OpenSelectedItem += (args) =>
+        {
+            var item = args.Value?.ToString() ?? string.Empty;
+
+            if (item == "[ .. ]")
+            {
+                var parent = Directory.GetParent(currentPath)?.FullName;
+                if (parent != null) { currentPath = parent; Refresh(); }
+            }
+            else if (item.StartsWith("[") && item.EndsWith("]"))
+            {
+                var drive = item[1..^1];
+                if (Directory.Exists(drive)) { currentPath = drive; Refresh(); }
+            }
+            else if (item.EndsWith(Path.DirectorySeparatorChar.ToString()))
+            {
+                var sub = Path.Combine(currentPath, item.TrimEnd(Path.DirectorySeparatorChar));
+                if (Directory.Exists(sub)) { currentPath = sub; Refresh(); }
+            }
+            else if (item.EndsWith(".sln", StringComparison.OrdinalIgnoreCase)
+                  || item.EndsWith(".slnx", StringComparison.OrdinalIgnoreCase))
+            {
+                result = Path.Combine(currentPath, item);
+                Application.RequestStop();
+            }
+        };
+
+        var selectBtn = new Button("Select", is_default: true);
+        selectBtn.Clicked += () =>
+        {
+            var idx = dirList.SelectedItem;
+            if (idx >= 0 && idx < items.Count)
+            {
+                var item = items[idx];
+                if (item.EndsWith(".sln", StringComparison.OrdinalIgnoreCase)
+                 || item.EndsWith(".slnx", StringComparison.OrdinalIgnoreCase))
+                {
+                    result = Path.Combine(currentPath, item);
+                    Application.RequestStop();
+                    return;
+                }
+            }
+            Application.RequestStop();
+        };
+
+        var cancelBtn = new Button("Cancel");
+        cancelBtn.Clicked += () => Application.RequestStop();
+
+        var dlg = new Dialog("Browse for Solution File (.sln / .slnx)", 70, 22, selectBtn, cancelBtn);
+        dlg.Add(
+            new Label("Path:") { X = 1, Y = 0 },
+            pathLabel,
+            fileLabel,
+            new Label("Double-click a solution file to select, or a folder to navigate:") { X = 1, Y = 3 },
+            dirList
+        );
+
+        Refresh();
+        Application.Run(dlg);
+        return result;
+    }
+
+    /// <summary>
+    /// Custom folder browser built on ListView — avoids Terminal.Gui v1 OpenDialog issues on Windows.
+    /// Double-click or Enter navigates into a folder. Select confirms the current path.
+    /// </summary>
+    private static string? ShowFolderBrowserDialog(string startPath)
+    {
+        var currentPath = Directory.Exists(startPath)
+            ? startPath
+            : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+        string? result = null;
+
+        var pathLabel  = new Label("") { X = 1, Y = 1, Width = Dim.Fill(2) };
+        var gitLabel   = new Label("") { X = 1, Y = 2, Width = Dim.Fill(2) };
+        var dirList    = new ListView(new List<string>()) { X = 1, Y = 4, Width = Dim.Fill(2), Height = Dim.Fill(3) };
+
+        void Refresh()
+        {
+            var items = new List<string>();
+
+            // At a drive root on Windows there is no parent; offer all ready drives instead
+            var isRoot = string.IsNullOrEmpty(Path.GetPathRoot(currentPath))
+                ? false
+                : string.Equals(currentPath.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar,
+                                Path.GetPathRoot(currentPath), StringComparison.OrdinalIgnoreCase);
+
+            if (isRoot)
+            {
+                foreach (var d in DriveInfo.GetDrives().Where(d => d.IsReady))
+                    items.Add($"[{d.RootDirectory.FullName}]");
+            }
+            else
+            {
+                items.Add("[ .. ]");
+            }
+
+            try
+            {
+                items.AddRange(
+                    Directory.GetDirectories(currentPath)
+                        .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+                        .Select(p => Path.GetFileName(p) + Path.DirectorySeparatorChar));
+            }
+            catch (UnauthorizedAccessException)
+            {
+                items.Add("(access denied)");
+            }
+
+            dirList.SetSource(items);
+
+            // Trim the displayed path to fit the label
+            var display = currentPath.Length > 62
+                ? "..." + currentPath[^59..]
+                : currentPath;
+            pathLabel.Text = display;
+
+            var hasGit = Directory.Exists(Path.Combine(currentPath, ".git"));
+            gitLabel.Text = hasGit ? "* Git repository found" : "";
+        }
+
+        dirList.OpenSelectedItem += (args) =>
+        {
+            var item = args.Value?.ToString() ?? string.Empty;
+
+            if (item == "[ .. ]")
+            {
+                var parent = Directory.GetParent(currentPath)?.FullName;
+                if (parent != null) currentPath = parent;
+            }
+            else if (item.StartsWith("[") && item.EndsWith("]"))
+            {
+                // Drive entry like [C:\]
+                var drive = item[1..^1];
+                if (Directory.Exists(drive)) currentPath = drive;
+            }
+            else
+            {
+                var sub = Path.Combine(currentPath, item.TrimEnd(Path.DirectorySeparatorChar));
+                if (Directory.Exists(sub)) currentPath = sub;
+            }
+
+            Refresh();
+        };
+
+        var selectBtn = new Button("Select", is_default: true);
+        selectBtn.Clicked += () => { result = currentPath; Application.RequestStop(); };
+
+        var cancelBtn = new Button("Cancel");
+        cancelBtn.Clicked += () => Application.RequestStop();
+
+        var dlg = new Dialog("Browse for Repository Folder", 70, 22, selectBtn, cancelBtn);
+        dlg.Add(
+            new Label("Path:") { X = 1, Y = 0 },
+            pathLabel,
+            gitLabel,
+            new Label("Double-click or Enter to navigate into a folder:") { X = 1, Y = 3 },
+            dirList
+        );
+
+        Refresh();
+        Application.Run(dlg);
+        return result;
+    }
+
+    private static string? ValidateRepoInput(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return "Please enter a URL or folder path.";
+
+        // Remote URL — accept as-is (can't validate connectivity offline)
+        if (value.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            value.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+            value.StartsWith("git@", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        // Local path — must exist and contain a .git folder
+        if (!Directory.Exists(value))
+            return "Folder not found.";
+
+        if (!Directory.Exists(Path.Combine(value, ".git")))
+            return "Not a git repository (no .git folder).";
+
+        return null;
     }
 
     /// <summary>
